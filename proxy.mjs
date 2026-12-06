@@ -28,9 +28,9 @@ try { wispLogging.set_level(wispLogging.ERROR); } catch {}
 // - disable UDP streams so sites use rock-solid TCP/HTTP2
 wisp.options.dns_result_order = "ipv4first";
 wisp.options.dns_ttl = 120;
-wisp.options.send_buffer_size = 128;
-wisp.options.stream_limit_per_host = 128;
-wisp.options.stream_limit_total = 1024;
+wisp.options.send_buffer_size = 64;
+wisp.options.stream_limit_per_host = 160;
+wisp.options.stream_limit_total = 2048;
 wisp.options.allow_udp_streams = false;
 wisp.options.allow_tcp_streams = true;
 
@@ -440,19 +440,28 @@ function startCloudflareTunnel() {
     console.error("cloudflared error:", err.message);
   });
   tunnelProc.on("exit", (code) => {
-    if (code && !printedUrl) {
-      console.error(`cloudflared exited with code ${code}. Your local proxy is still running on http://localhost:${PORT}`);
-    }
+    tunnelProc = null;
+    if (shuttingDown) return;
+    console.error(`cloudflared exited with code ${code ?? "null"}. Restarting tunnel in 5s...`);
+    setTimeout(() => { if (!shuttingDown) startCloudflareTunnel(); }, 5000);
   });
 }
 
+let shuttingDown = false;
 function shutdown() {
+  shuttingDown = true;
   if (tunnelProc) { try { tunnelProc.kill(); } catch {} }
   try { server.close(); } catch {}
   process.exit(0);
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+process.on("uncaughtException", (err) => {
+  console.error("[Nova Proxy] Caught exception (staying online):", err && err.message ? err.message : err);
+});
+process.on("unhandledRejection", (err) => {
+  console.error("[Nova Proxy] Unhandled rejection (staying online):", err && err.message ? err.message : err);
+});
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`\nNova Proxy listening on http://localhost:${PORT}`);
