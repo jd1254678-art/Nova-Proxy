@@ -29,8 +29,8 @@ try { wispLogging.set_level(wispLogging.ERROR); } catch {}
 wisp.options.dns_result_order = "ipv4first";
 wisp.options.dns_ttl = 120;
 wisp.options.send_buffer_size = 128;
-wisp.options.stream_limit_per_host = 64;
-wisp.options.stream_limit_total = 256;
+wisp.options.stream_limit_per_host = 128;
+wisp.options.stream_limit_total = 1024;
 wisp.options.allow_udp_streams = false;
 wisp.options.allow_tcp_streams = true;
 
