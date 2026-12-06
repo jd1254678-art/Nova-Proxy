@@ -186,8 +186,26 @@ app.get("/auth/check", (req, res) => {
   res.json({ ok: tokenIsValid(tok), authRequired: true });
 });
 
+let activeWispClients = 0;
+let currentTunnelHost = "";
+
 app.get("/health", (_req, res) => {
   res.json({ ok: true, wisp: true, mp: true, authRequired: !!PROXY_PASSWORD, ts: Date.now() });
+});
+
+app.get("/stats", (_req, res) => {
+  const mem = process.memoryUsage();
+  res.json({
+    ok: true,
+    uptimeSec: Math.floor(process.uptime()),
+    ramMb: Math.round(mem.rss / 1048576),
+    heapMb: Math.round(mem.heapUsed / 1048576),
+    wispClients: activeWispClients,
+    mpClients: mpWss.clients.size,
+    mpTopics: mpTopics.size,
+    tunnelHost: currentTunnelHost || null,
+    ts: Date.now()
+  });
 });
 
 // Serve Ultraviolet, Bare-Mux, and Epoxy static assets if someone opens the laptop URL directly
@@ -329,6 +347,11 @@ server.on("upgrade", (req, socket, head) => {
     // Strip token path/query before passing to wisp-js
     req.url = "/wisp/";
     try { socket.setKeepAlive(true, 15000); socket.setNoDelay(true); } catch {}
+    activeWispClients++;
+    let decremented = false;
+    const dec = () => { if (!decremented) { decremented = true; activeWispClients = Math.max(0, activeWispClients - 1); } };
+    socket.once("close", dec);
+    socket.once("error", dec);
     wisp.routeRequest(req, socket, head);
   } else if (req.url && (req.url === "/mp" || req.url.startsWith("/mp/"))) {
     try { socket.setKeepAlive(true, 25000); socket.setNoDelay(true); } catch {}
@@ -420,6 +443,7 @@ function startCloudflareTunnel() {
       printedUrl = true;
       const pubUrl = m[0];
       const host = pubUrl.replace(/^https:\/\//i, "");
+      currentTunnelHost = host;
       const wispUrl = `wss://${host}/wisp/`;
       const oneClick = `${SITE_URL}/?server=${encodeURIComponent(host)}`;
       console.log("\n======================================================================");
@@ -432,6 +456,7 @@ function startCloudflareTunnel() {
       console.log("======================================================================");
       console.log("  Leave this window open while using Nova. Press Ctrl+C to stop.\n");
       publishLiveWispUrl(host);
+      startTunnelWatchdog(host);
     }
   }
   tunnelProc.stdout.on("data", handleOut);
@@ -440,11 +465,39 @@ function startCloudflareTunnel() {
     console.error("cloudflared error:", err.message);
   });
   tunnelProc.on("exit", (code) => {
+    stopTunnelWatchdog();
     tunnelProc = null;
     if (shuttingDown) return;
     console.error(`cloudflared exited with code ${code ?? "null"}. Restarting tunnel in 5s...`);
     setTimeout(() => { if (!shuttingDown) startCloudflareTunnel(); }, 5000);
   });
+}
+
+let watchdogTimer = null;
+function stopTunnelWatchdog() {
+  if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null; }
+}
+function startTunnelWatchdog(host) {
+  stopTunnelWatchdog();
+  let fails = 0;
+  watchdogTimer = setInterval(async () => {
+    if (shuttingDown || !tunnelProc || currentTunnelHost !== host) { stopTunnelWatchdog(); return; }
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 8000);
+      const r = await fetch(`https://${host}/health`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r && r.ok) { fails = 0; return; }
+      fails++;
+    } catch {
+      fails++;
+    }
+    if (fails >= 3) {
+      console.error(`[Watchdog] Tunnel ${host} failed 3 health checks — restarting cloudflared...`);
+      stopTunnelWatchdog();
+      if (tunnelProc) { try { tunnelProc.kill(); } catch {} }
+    }
+  }, 60000);
 }
 
 let shuttingDown = false;
